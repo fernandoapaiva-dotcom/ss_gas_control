@@ -9,6 +9,7 @@ import os
 import json
 import math
 import io
+import asyncio
 import urllib.request
 import httpx
 import base64
@@ -20,10 +21,82 @@ from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 import urllib.parse
 from PIL import Image
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # --- Evolution API CONFIG ---
 EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL")
 EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY")
 EVOLUTION_API_INSTANCE = os.getenv("EVOLUTION_API_INSTANCE", "servsolda")
+
+
+def get_evolution_config():
+    url = (EVOLUTION_API_URL or os.getenv("EVOLUTION_API_URL") or "").strip()
+    key = (EVOLUTION_API_KEY or os.getenv("EVOLUTION_API_KEY") or "").strip()
+    instance = (EVOLUTION_API_INSTANCE or os.getenv("EVOLUTION_API_INSTANCE") or "servsolda").strip()
+    return url, key, instance
+
+
+def get_evolution_candidate_urls(configured_url: Optional[str] = None) -> list:
+    raw = (configured_url if configured_url is not None else (EVOLUTION_API_URL or os.getenv("EVOLUTION_API_URL") or "")).strip().rstrip("/")
+    in_docker = os.path.exists("/.dockerenv")
+    candidates = []
+
+    if raw:
+        candidates.append(raw)
+        lower_raw = raw.lower()
+        points_to_local = any(host in lower_raw for host in ("localhost", "127.0.0.1", "0.0.0.0"))
+        uses_host_port = ":8090" in lower_raw
+        if in_docker and (points_to_local or uses_host_port):
+            candidates.extend(["http://evolution:8080", "http://evolution_api:8080"])
+        elif points_to_local and uses_host_port:
+            # Permite fallback caso a variável .env tenha sido copiada com localhost/8090 em rede Docker
+            candidates.extend(["http://evolution:8080", "http://evolution_api:8080"])
+    elif in_docker:
+        candidates.extend(["http://evolution:8080", "http://evolution_api:8080"])
+
+    return list(dict.fromkeys([c for c in candidates if c]))
+
+
+async def evolution_request(client: httpx.AsyncClient, method: str, path: str, **kwargs) -> httpx.Response:
+    configured_url, _, _ = get_evolution_config()
+    candidates = get_evolution_candidate_urls(configured_url)
+    if not candidates:
+        raise httpx.ConnectError("EVOLUTION_API_URL não configurada no .env")
+
+    clean_path = path if path.startswith("/") else f"/{path}"
+    last_err = None
+    for base_url in candidates:
+        target_url = f"{base_url}{clean_path}"
+        try:
+            return await client.request(method, target_url, **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            last_err = e
+            print(f"[WHATSAPP] Falha ao conectar em {target_url}: {e}")
+
+    raise httpx.ConnectError(
+        f"Não foi possível conectar à Evolution API ({', '.join(candidates)}). "
+        f"Verifique se o container 'evolution_api' está ativo e acessível. Detalhe: {last_err}"
+    )
+
+
+def _extract_qr_base64(data: dict) -> Optional[str]:
+    if not isinstance(data, dict):
+        return None
+    qr_raw = data.get("base64")
+    if not qr_raw and isinstance(data.get("qrcode"), dict):
+        qr_raw = data["qrcode"].get("base64")
+    if not qr_raw or not isinstance(qr_raw, str):
+        return None
+    qr_raw = qr_raw.strip()
+    if not qr_raw:
+        return None
+    if not qr_raw.startswith("data:image"):
+        return f"data:image/png;base64,{qr_raw}"
+    return qr_raw
 
 def get_phone_variants(phone: str) -> list:
     raw = "".join(filter(str.isdigit, str(phone))).lstrip("0")
@@ -61,7 +134,8 @@ async def send_whatsapp_receipt_background(
     fotos: list,
     nome_operador: str = "Motorista"
 ):
-    if not EVOLUTION_API_URL or not EVOLUTION_API_KEY:
+    evo_url, evo_key, evo_instance = get_evolution_config()
+    if not get_evolution_candidate_urls(evo_url) or not evo_key:
         print("[WHATSAPP] Credenciais da Evolution API não encontradas no .env")
         return
 
@@ -154,7 +228,7 @@ async def send_whatsapp_receipt_background(
     )
 
     headers = {
-        "apikey": EVOLUTION_API_KEY,
+        "apikey": evo_key,
         "Content-Type": "application/json"
     }
 
@@ -163,7 +237,6 @@ async def send_whatsapp_receipt_background(
         sent_phone = None
         for p in phone_variants:
             try:
-                url_text = f"{EVOLUTION_API_URL.rstrip('/')}/message/sendText/{EVOLUTION_API_INSTANCE}"
                 payload_text = {
                     "number": p,
                     "text": message,
@@ -176,7 +249,10 @@ async def send_whatsapp_receipt_background(
                         "presence": "composing"
                     }
                 }
-                res = await client.post(url_text, headers=headers, json=payload_text)
+                res = await evolution_request(
+                    client, "POST", f"/message/sendText/{evo_instance}",
+                    headers=headers, json=payload_text
+                )
                 print(f"[WHATSAPP] Resposta do envio de texto ({p}): {res.status_code} - {res.text}")
                 if res.status_code in (200, 201):
                     sent_phone = p
@@ -231,7 +307,6 @@ async def send_whatsapp_receipt_background(
                     # O payload correto usa { mediaMessage: { mediatype, caption, media, ... } }
                     encoded_string = base64.b64encode(image_bytes).decode('utf-8')
 
-                    url_media = f"{EVOLUTION_API_URL.rstrip('/')}/message/sendMedia/{EVOLUTION_API_INSTANCE}"
                     payload_media = {
                         "number": target_phone,
                         "mediatype": "image",
@@ -252,7 +327,10 @@ async def send_whatsapp_receipt_background(
                             "fileName": f"comprovante_{idx + 1}.jpg"
                         }
                     }
-                    res_media = await client.post(url_media, headers=headers, json=payload_media)
+                    res_media = await evolution_request(
+                        client, "POST", f"/message/sendMedia/{evo_instance}",
+                        headers=headers, json=payload_media
+                    )
                     print(f"[WHATSAPP] Resposta do envio da Foto {idx + 1} ({target_phone}): {res_media.status_code} - {res_media.text}")
                 except Exception as e:
                     print(f"[WHATSAPP] Erro ao enviar anexo de foto {idx + 1}: {e}")
@@ -1826,67 +1904,105 @@ async def delete_temp_photo(file_id: str, current_user: dict = Depends(get_curre
 
 @app.get("/api/whatsapp/status")
 async def get_whatsapp_status(current_user: dict = Depends(get_current_user)):
-    if not EVOLUTION_API_URL or not EVOLUTION_API_KEY:
+    evo_url, evo_key, evo_instance = get_evolution_config()
+    if not get_evolution_candidate_urls(evo_url) or not evo_key:
         return {"status": "error", "message": "Evolution API não configurada no .env"}
-    
-    headers = {"apikey": EVOLUTION_API_KEY}
-    url = f"{EVOLUTION_API_URL.rstrip('/')}/instance/connectionState/{EVOLUTION_API_INSTANCE}"
-    
+
+    headers = {"apikey": evo_key}
+
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
-            r = await client.get(url, headers=headers)
+            r = await evolution_request(client, "GET", f"/instance/connectionState/{evo_instance}", headers=headers)
             if r.status_code == 200:
                 data = r.json()
                 instance_data = data.get("instance", {})
                 state = instance_data.get("state")
                 return {"status": "success", "state": state, "data": data}
+            elif r.status_code == 404:
+                return {"status": "success", "state": "close", "detail": "Instância ainda não criada"}
             else:
-                return {"status": "error", "message": f"Erro na API: {r.status_code}", "detail": r.text}
+                return {"status": "error", "message": f"Erro na API ({r.status_code}): {r.text}"}
         except Exception as e:
             return {"status": "error", "message": f"Falha de conexão: {str(e)}"}
 
 @app.get("/api/whatsapp/qr")
 async def get_whatsapp_qr(current_user: dict = Depends(get_current_user)):
-    if not EVOLUTION_API_URL or not EVOLUTION_API_KEY:
+    evo_url, evo_key, evo_instance = get_evolution_config()
+    if not get_evolution_candidate_urls(evo_url) or not evo_key:
         return {"status": "error", "message": "Evolution API não configurada no .env"}
-    
-    headers = {"apikey": EVOLUTION_API_KEY}
-    
+
+    headers = {"apikey": evo_key}
+
     async with httpx.AsyncClient(timeout=20.0) as client:
         try:
-            # 1. Tenta garantir que a instância existe
-            url_create = f"{EVOLUTION_API_URL.rstrip('/')}/instance/create"
-            payload_create = {
-                "instanceName": EVOLUTION_API_INSTANCE,
-                "token": "42a24fa6-403d-4c7b-b30a-9359e9a4f783",
-                "qrcode": True
+            # 1. Verifica se a instância existe e se já está conectada
+            state_res = await evolution_request(
+                client, "GET", f"/instance/connectionState/{evo_instance}", headers=headers
+            )
+            instance_exists = state_res.status_code == 200
+            if instance_exists:
+                state_data = state_res.json()
+                if state_data.get("instance", {}).get("state") == "open":
+                    return {"status": "success", "already_connected": True, "message": "WhatsApp já está conectado!"}
+
+            # 2. Cria a instância caso não exista (Evolution v1.8.7 pode retornar o QR direto na criação)
+            if not instance_exists:
+                payload_create = {
+                    "instanceName": evo_instance,
+                    "token": evo_key,
+                    "qrcode": True,
+                    "integration": "WHATSAPP-BAILEYS"
+                }
+                create_res = await evolution_request(
+                    client, "POST", "/instance/create", headers=headers, json=payload_create
+                )
+                if create_res.status_code in (200, 201):
+                    create_data = create_res.json()
+                    qr_from_create = _extract_qr_base64(create_data)
+                    if qr_from_create:
+                        return {"status": "success", "base64": qr_from_create, "data": create_data}
+
+            # 3. Busca o QR Code de conexão (com pequenas tentativas caso ainda esteja gerando)
+            last_data = {}
+            for attempt in range(3):
+                r = await evolution_request(
+                    client, "GET", f"/instance/connect/{evo_instance}", headers=headers
+                )
+                if r.status_code != 200:
+                    return {"status": "error", "message": f"Erro ao conectar ({r.status_code}): {r.text}"}
+
+                last_data = r.json()
+                qr_base64 = _extract_qr_base64(last_data)
+                if qr_base64:
+                    return {"status": "success", "base64": qr_base64, "data": last_data}
+
+                if attempt < 2:
+                    await asyncio.sleep(1.0)
+
+            return {
+                "status": "error",
+                "message": "QR Code não retornado pela Evolution API. Tente novamente em alguns segundos.",
+                "detail": last_data
             }
-            await client.post(url_create, headers=headers, json=payload_create)
-            
-            # 2. Busca o QR Code de conexão
-            url_connect = f"{EVOLUTION_API_URL.rstrip('/')}/instance/connect/{EVOLUTION_API_INSTANCE}"
-            r = await client.get(url_connect, headers=headers)
-            if r.status_code == 200:
-                data = r.json()
-                qr_base64 = data.get('base64') or data.get('qrcode', {}).get('base64')
-                return {"status": "success", "base64": qr_base64, "data": data}
-            else:
-                return {"status": "error", "message": f"Erro ao conectar: {r.status_code}", "detail": r.text}
         except Exception as e:
             return {"status": "error", "message": f"Falha de conexão: {str(e)}"}
 
 @app.post("/api/whatsapp/disconnect")
 async def disconnect_whatsapp(current_user: dict = Depends(get_current_user)):
-    if not EVOLUTION_API_URL or not EVOLUTION_API_KEY:
+    evo_url, evo_key, evo_instance = get_evolution_config()
+    if not get_evolution_candidate_urls(evo_url) or not evo_key:
         return {"status": "error", "message": "Evolution API não configurada no .env"}
-        
-    headers = {"apikey": EVOLUTION_API_KEY}
-    url = f"{EVOLUTION_API_URL.rstrip('/')}/instance/logout/{EVOLUTION_API_INSTANCE}"
-    
+
+    headers = {"apikey": evo_key}
+
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
-            r = await client.post(url, headers=headers)
-            return {"status": "success", "detail": r.text}
+            r = await evolution_request(client, "DELETE", f"/instance/logout/{evo_instance}", headers=headers)
+            if r.status_code in (404, 405):
+                r = await evolution_request(client, "POST", f"/instance/logout/{evo_instance}", headers=headers)
+            if r.status_code in (200, 201, 404):
+                return {"status": "success", "detail": r.text}
+            return {"status": "error", "message": f"Erro ao desconectar ({r.status_code}): {r.text}"}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 

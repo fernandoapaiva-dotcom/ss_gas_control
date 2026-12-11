@@ -1102,7 +1102,48 @@ async function openWhatsAppCheckoutModal(btn, originalText) {
     }
 }
 
+let whatsappPollTimer = null;
+
+function stopWhatsAppPolling() {
+    if (whatsappPollTimer) {
+        clearTimeout(whatsappPollTimer);
+        whatsappPollTimer = null;
+    }
+}
+
+function startWhatsAppConnectionPolling(attemptsLeft = 30) {
+    stopWhatsAppPolling();
+    if (attemptsLeft <= 0) return;
+
+    whatsappPollTimer = setTimeout(async () => {
+        const qrImg = document.getElementById('whatsapp-qr-img');
+        if (!qrImg || qrImg.style.display === 'none') {
+            stopWhatsAppPolling();
+            return;
+        }
+        try {
+            const { data: { session } } = await supabaseClient.auth.getSession();
+            const res = await fetch('/api/whatsapp/status', {
+                headers: { 'Authorization': `Bearer ${(session && session.access_token ? session.access_token : "")}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.status === 'success' && data.state === 'open') {
+                    stopWhatsAppPolling();
+                    showToast("WhatsApp conectado com sucesso!");
+                    checkWhatsAppStatus();
+                    return;
+                }
+            }
+        } catch (err) {
+            console.warn("Polling WhatsApp falhou:", err);
+        }
+        startWhatsAppConnectionPolling(attemptsLeft - 1);
+    }, 4000);
+}
+
 async function checkWhatsAppStatus() {
+    stopWhatsAppPolling();
     const container = document.getElementById('whatsapp-status-container');
     if (!container) return;
     
@@ -1126,10 +1167,14 @@ async function checkWhatsAppStatus() {
                     </button>
                 `;
             } else {
+                const statusErrorHtml = data.status === 'error' && data.message
+                    ? `<p style="color: #dc3545; font-weight: 600; font-size: 0.82rem; margin: 0 0 1rem 0; background: #fff5f5; border: 1px solid #f5c2c7; border-radius: 8px; padding: 8px 10px;"><i class="fas fa-exclamation-circle"></i> ${data.message}</p>`
+                    : '';
                 container.innerHTML = `
                     <div style="color: #dc3545; font-weight: 700; font-size: 1.1rem; display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 1rem;">
                         <i class="fas fa-exclamation-triangle" style="font-size: 1.4rem;"></i> WHATSAPP DESCONECTADO
                     </div>
+                    ${statusErrorHtml}
                     <p style="font-size: 0.8rem; color: #666; margin-bottom: 1.25rem;">Gere um QR Code para escanear com o seu aparelho corporativo.</p>
                     <button onclick="generateWhatsAppQR()" class="btn btn-primary" style="background: #25D366; border-color: #25D366; font-size: 0.85rem; padding: 0.6rem 1.2rem; width: auto; font-weight: 600;">
                         <i class="fab fa-whatsapp"></i> Gerar QR Code de Conexão
@@ -1150,6 +1195,7 @@ async function checkWhatsAppStatus() {
 }
 
 async function generateWhatsAppQR() {
+    stopWhatsAppPolling();
     const wrapper = document.getElementById('whatsapp-qr-wrapper');
     const img = document.getElementById('whatsapp-qr-img');
     const spinner = document.getElementById('whatsapp-qr-spinner');
@@ -1157,7 +1203,10 @@ async function generateWhatsAppQR() {
     if (!wrapper) return;
     wrapper.style.display = 'block';
     if (img) img.style.display = 'none';
-    if (spinner) spinner.style.display = 'block';
+    if (spinner) {
+        spinner.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Solicitando QR Code...';
+        spinner.style.display = 'block';
+    }
     
     try {
         const { data: { session } } = await supabaseClient.auth.getSession();
@@ -1166,13 +1215,18 @@ async function generateWhatsAppQR() {
         });
         if (res.ok) {
             const data = await res.json();
+            if (data.status === 'success' && data.already_connected) {
+                showToast("WhatsApp já está conectado!");
+                checkWhatsAppStatus();
+                return;
+            }
             if (data.status === 'success' && data.base64) {
                 spinner.style.display = 'none';
-                img.src = data.base64;
+                img.src = data.base64.startsWith('data:image') ? data.base64 : `data:image/png;base64,${data.base64}`;
                 img.style.display = 'block';
                 
-                // Monitora a conexão periodicamente
-                setTimeout(checkWhatsAppStatus, 5000);
+                // Monitora a conexão em segundo plano sem apagar o QR Code da tela
+                startWhatsAppConnectionPolling();
             } else {
                 spinner.innerHTML = `<span style="color: #dc3545;"><i class="fas fa-exclamation-circle"></i> ${data.message || 'Erro ao gerar QR Code'}</span>`;
             }
@@ -1187,6 +1241,7 @@ async function generateWhatsAppQR() {
 async function disconnectWhatsApp() {
     if (!confirm("Deseja realmente desconectar o WhatsApp do sistema? Isso desativará os envios automáticos.")) return;
     
+    stopWhatsAppPolling();
     const container = document.getElementById('whatsapp-status-container');
     if (container) container.innerHTML = '<p style="color: #666; font-weight: 500;"><i class="fas fa-spinner fa-spin"></i> Desconectando...</p>';
     

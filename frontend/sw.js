@@ -1,9 +1,9 @@
-const CACHE_NAME = 'ss-gas-v11';
+const CACHE_NAME = 'ss-gas-v12';
 const ASSETS = [
   '/',
-  '/index.html?v=11',
-  '/style.css?v=11',
-  '/app.js?v=20261008_03',
+  '/index.html?v=12',
+  '/style.css?v=12',
+  '/app.js?v=20261210_01',
   '/assets/logo/SERVSOLDAPNG.png'
 ];
 
