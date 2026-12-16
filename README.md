@@ -164,7 +164,7 @@ PORT=8000
 #### 1. Instalação Tradicional (Python)
 ```bash
 # Clone o repositório
-git clone https://github.com/fernandoapaiva-dotcom/ss_gas_control.git
+git clone https://github.com/fernandomaragao/ss_gas_control.git
 cd ss_gas_control
 
 # Crie e ative um ambiente virtual
@@ -361,7 +361,7 @@ PORT=8000
 #### 1. Standard Python Setup
 ```bash
 # Clone the repository
-git clone https://github.com/fernandoapaiva-dotcom/ss_gas_control.git
+git clone https://github.com/fernandomaragao/ss_gas_control.git
 cd ss_gas_control
 
 # Create and activate a virtual environment
