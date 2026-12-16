@@ -54,6 +54,13 @@ O **SS Gas Control** é um sistema corporativo completo para gestão, controle e
   - Exibição de mapa interativo via **Leaflet.js** para visualização espacial dos clientes e entregas.
   - Filtro avançado de entregas por cliente, período e número da nota fiscal com carregamento dinâmico de imagens e histórico de movimentações.
 
+- **🏗️ Endereços por Cliente e Agrupamento Geográfico:**
+  - Um cliente pode ter vários endereços (sede, obras, filiais), cada um com histórico de entregas em mapa interativo.
+  - Quando o cliente ainda não tem endereços salvos, o sistema agrupa sozinho as entregas com GPS num raio de 1 km (até 2 km na mesma região), usando a fórmula de Haversine, e identifica a região administrativa do DF mais próxima.
+
+- **✏️ Edição de Entregas no Histórico:**
+  - O administrador corrige uma entrega já lançada direto no histórico.
+
 - **🖼️ Proxy de Imagens Seguro & Painel Administrativo:**
   - Endpoint dedicado (`/api/proxy-image/{file_id}`) que serve como proxy para as imagens do Google Drive, contornando bloqueios de CORS e autenticação nos navegadores e aplicativo móvel.
   - Painel administrativo para gestão de usuários, cadastro de gases e validades, gerenciamento de marcas, configuração e testes da integração com o Google Drive.
@@ -243,6 +250,13 @@ Para instruções detalhadas, consulte o arquivo [`OCI_DEPLOY_GUIDE.md`](file://
 - **🗺️ Interactive Map & History Filters (Leaflet.js):**
   - Interactive map integration using **Leaflet.js** for spatial visualization of client locations and delivery logs.
   - Comprehensive filtering options by customer, date range, and invoice number with dynamic image rendering.
+
+- **🏗️ Multiple Addresses per Customer and Geographic Grouping:**
+  - A customer can have several addresses (headquarters, job sites, branches), each with its delivery history on an interactive map.
+  - When a customer has no saved addresses yet, the system groups GPS-tagged deliveries within a 1 km radius (up to 2 km in the same region) using the Haversine formula, and identifies the nearest Federal District region.
+
+- **✏️ Delivery Editing in History:**
+  - Administrators can correct a delivery that was already recorded, straight from the history.
 
 - **🖼️ Secure Image Proxy & Admin Dashboard:**
   - Dedicated `/api/proxy-image/{file_id}` proxy endpoint to serve Google Drive media safely, bypassing CORS policies and authentication barriers on web and mobile devices.
